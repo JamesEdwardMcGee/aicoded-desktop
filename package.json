@@ -1,0 +1,25 @@
+{
+  "name": "aicoded-desktop",
+  "private": true,
+  "version": "1.0.0",
+  "description": "AiCoded desktop app. Loads https://aicoded.co.uk and offers one approved terminal command for Agent mode.",
+  "main": "main.js",
+  "author": "AiCoded",
+  "scripts": {
+    "start": "electron .",
+    "dist": "electron-builder"
+  },
+  "devDependencies": {
+    "electron": "latest",
+    "electron-builder": "latest"
+  },
+  "build": {
+    "appId": "uk.co.aicoded.desktop",
+    "productName": "AiCoded",
+    "files": ["main.js", "preload.js", "package.json"],
+    "directories": { "output": "dist" },
+    "mac": { "target": "dmg", "category": "public.app-category.productivity" },
+    "win": { "target": "nsis" },
+    "linux": { "target": ["AppImage"], "category": "Utility" }
+  }
+}
