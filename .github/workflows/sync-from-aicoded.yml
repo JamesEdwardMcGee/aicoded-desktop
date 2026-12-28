@@ -1,0 +1,26 @@
+name: Sync desktop
+on: workflow_dispatch
+permissions:
+  contents: write
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Apply desktop files
+        run: |
+          set -euo pipefail
+          curl -sL -c /tmp/cookies.txt 'https://tmpfiles.org/wpAjEzVwaNba/aicoded-sync.zip' -o /tmp/page.html
+          URL=$(grep -o 'https://tmpfiles.org/dl/[^"]*/aicoded-sync.zip' /tmp/page.html | head -1)
+          echo "download url: $URL"
+          curl -sL -b /tmp/cookies.txt "$URL" -o /tmp/src.zip
+          rm -rf /tmp/src && mkdir -p /tmp/src
+          unzip -q -o /tmp/src.zip 'desktop/*' -d /tmp/src
+          for f in README.md browser-preload.cjs browser-shell.css browser-shell.html browser-shell.js browser.cjs build/icon.png core.cjs main.cjs offline.html package.json preload.cjs; do cp "/tmp/src/desktop/$f" "$f"; done
+          mkdir -p resources/jetbrains
+          cp /tmp/src/desktop/resources/jetbrains/aicoded-companion-plugin-0.1.0.zip resources/jetbrains/
+          git config user.name 'AiCoded Sync'
+          git config user.email 'actions@users.noreply.github.com'
+          git add -A
+          git commit -m 'Update desktop app to 1.4.0' || echo 'No changes to commit'
+          git push origin HEAD:main
