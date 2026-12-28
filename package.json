@@ -1,25 +1,80 @@
 {
   "name": "aicoded-desktop",
+  "productName": "AiCoded",
+  "version": "1.1.0",
   "private": true,
-  "version": "1.0.0",
-  "description": "AiCoded desktop app. Loads https://aicoded.co.uk and offers one approved terminal command for Agent mode.",
-  "main": "main.js",
+  "description": "AiCoded desktop app for Windows, macOS and Linux",
   "author": "AiCoded",
+  "homepage": "https://aicoded.co.uk",
+  "main": "main.cjs",
   "scripts": {
     "start": "electron .",
-    "dist": "electron-builder"
+    "dist": "electron-builder --publish never",
+    "dist:win": "electron-builder --win --x64 --publish never",
+    "dist:mac": "electron-builder --mac --arm64 --x64 --publish never",
+    "dist:linux": "electron-builder --linux --x64 --publish never"
   },
   "devDependencies": {
-    "electron": "latest",
-    "electron-builder": "latest"
+    "electron": "45.8.2",
+    "electron-builder": "26.18.0"
   },
   "build": {
     "appId": "uk.co.aicoded.desktop",
     "productName": "AiCoded",
-    "files": ["main.js", "preload.js", "package.json"],
-    "directories": { "output": "dist" },
-    "mac": { "target": "dmg", "category": "public.app-category.productivity" },
-    "win": { "target": "nsis" },
-    "linux": { "target": ["AppImage"], "category": "Utility" }
+    "copyright": "Copyright © 2026 AiCoded",
+    "asar": true,
+    "npmRebuild": false,
+    "directories": {
+      "output": "dist",
+      "buildResources": "build"
+    },
+    "files": [
+      "main.cjs",
+      "preload.cjs",
+      "core.cjs",
+      "browser.cjs",
+      "browser-preload.cjs",
+      "browser-shell.html",
+      "browser-shell.css",
+      "browser-shell.js",
+      "offline.html",
+      "build/icon.png"
+    ],
+    "electronLanguages": ["en-GB", "en-US"],
+    "win": {
+      "target": ["nsis", "zip"],
+      "icon": "build/icon.png",
+      "artifactName": "${productName}-${version}-win-${arch}.${ext}"
+    },
+    "nsis": {
+      "artifactName": "${productName}-Setup-${version}.${ext}",
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "AiCoded"
+    },
+    "mac": {
+      "target": ["dmg", "zip"],
+      "category": "public.app-category.developer-tools",
+      "icon": "build/icon.png",
+      "artifactName": "${productName}-${version}-mac-${arch}.${ext}",
+      "extendInfo": {
+        "NSMicrophoneUsageDescription": "AiCoded uses the microphone for voice dictation."
+      }
+    },
+    "dmg": {
+      "title": "AiCoded ${version}"
+    },
+    "linux": {
+      "target": ["AppImage", "deb", "tar.gz"],
+      "category": "Development",
+      "icon": "build/icon.png",
+      "maintainer": "AiCoded <support@aicoded.co.uk>",
+      "synopsis": "Free AI coding agent",
+      "description": "AiCoded desktop app. Bring a free AI key, let the agent use your browser tabs, terminal and project files, and code with an AI agent.",
+      "artifactName": "${productName}-${version}-linux-${arch}.${ext}"
+    }
   }
 }

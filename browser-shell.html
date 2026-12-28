@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; style-src 'self'; script-src 'self'; img-src data:; font-src 'self'"
+    />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>AiCoded Browser</title>
+    <link rel="stylesheet" href="browser-shell.css" />
+  </head>
+  <body>
+    <header class="chrome">
+      <div class="tabstrip" role="tablist" aria-label="Browser tabs">
+        <div id="tabs" class="tabs"></div>
+        <button id="newTab" class="new-tab" type="button" title="New tab" aria-label="New tab">+</button>
+      </div>
+      <div class="toolbar">
+        <button id="back" class="nav-btn" type="button" title="Back" aria-label="Back" disabled>
+          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M12.5 4.5 7 10l5.5 5.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" /></svg>
+        </button>
+        <button id="forward" class="nav-btn" type="button" title="Forward" aria-label="Forward" disabled>
+          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M7.5 4.5 13 10l-5.5 5.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" /></svg>
+        </button>
+        <button id="reload" class="nav-btn" type="button" title="Reload" aria-label="Reload" disabled>
+          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M15.5 10a5.5 5.5 0 1 1-1.6-3.9M15.5 4v3.2h-3.2" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" /></svg>
+        </button>
+        <form id="addressForm" class="address-form" autocomplete="off">
+          <span class="brand" aria-hidden="true">AiCoded Browser</span>
+          <input
+            id="address"
+            class="address"
+            type="text"
+            inputmode="url"
+            spellcheck="false"
+            placeholder="Search the web or type an address"
+            aria-label="Search or enter web address"
+          />
+          <button class="go" type="submit" title="Go" aria-label="Go">Go</button>
+        </form>
+      </div>
+    </header>
+    <main id="empty" class="empty">
+      <div class="empty-card">
+        <div class="empty-mark" aria-hidden="true">AI</div>
+        <h1>AiCoded Browser</h1>
+        <p>Ask AiCoded in the chat to search the web, open a link or go through your tabs.</p>
+        <p class="muted">You can also type a web address or search words in the bar above.</p>
+      </div>
+    </main>
+    <div id="toast" class="toast" role="status" aria-live="polite"></div>
+    <script src="browser-shell.js"></script>
+  </body>
+</html>
