@@ -11,14 +11,26 @@ const {
   listProjectFiles,
   formatLocalListing,
   readProjectFile,
-  writeProjectFile,
-  replaceInProjectFile,
+  applyProjectWriteWithUndo,
+  applyProjectReplaceWithUndo,
+  undoLastProjectEdit,
+  cleanFileGrants,
+  fileGrantSummary,
+  expandComputerPath,
+  findComputerFiles,
+  formatComputerFiles,
+  readGrantedComputerFile,
+  resolveGrantedDelete,
+  findJetBrainsIdes,
+  installJetBrainsPlugin,
 } = require('./core.cjs')
 const { createBrowserController } = require('./browser.cjs')
 
 const APP_NAME = 'AiCoded'
 const APP_URL = 'https://aicoded.co.uk/'
 const APP_ID = 'uk.co.aicoded.desktop'
+const JETBRAINS_PLUGIN_VERSION = '0.1.0'
+const JETBRAINS_ZIP_NAME = `aicoded-companion-plugin-${JETBRAINS_PLUGIN_VERSION}.zip`
 const isMac = process.platform === 'darwin'
 
 // Permissions the website may ask for. Everything else is denied.
@@ -91,7 +103,10 @@ let terminal = null
 // file-tool boundary. File tools stay off until the person explicitly picks
 // a project folder.
 let projectRoot = null
-let computerAccess = { granted: false, grantedAt: null }
+// Accepted project file edits on this folder, newest last. Cleared when the
+// folder changes, access is removed or the app restarts.
+let projectUndoStack = []
+let computerAccess = { granted: false, grantedAt: null, folders: [] }
 let accessDeniedThisRun = false
 let browser = null
 let mainWindow = null
@@ -104,12 +119,14 @@ function accessFile() {
 }
 
 function loadAccess() {
-  computerAccess = { granted: false, grantedAt: null }
+  computerAccess = { granted: false, grantedAt: null, folders: [] }
   try {
     const saved = JSON.parse(fs.readFileSync(accessFile(), 'utf8'))
     if (saved && saved.granted === true) {
-      computerAccess = { granted: true, grantedAt: Number(saved.grantedAt) || Date.now() }
+      computerAccess.granted = true
+      computerAccess.grantedAt = Number(saved.grantedAt) || Date.now()
     }
+    if (saved) computerAccess.folders = cleanFileGrants(saved.folders)
   } catch {
     // No permission file yet, or it cannot be read: access starts off.
   }
@@ -117,9 +134,20 @@ function loadAccess() {
 
 function saveAccess() {
   try {
-    if (computerAccess.granted) {
+    if (computerAccess.granted || computerAccess.folders.length > 0) {
       fs.mkdirSync(path.dirname(accessFile()), { recursive: true })
-      fs.writeFileSync(accessFile(), JSON.stringify({ granted: true, grantedAt: computerAccess.grantedAt }, null, 2))
+      fs.writeFileSync(
+        accessFile(),
+        JSON.stringify(
+          {
+            granted: computerAccess.granted,
+            grantedAt: computerAccess.grantedAt,
+            folders: computerAccess.folders,
+          },
+          null,
+          2,
+        ),
+      )
     } else {
       try {
         fs.unlinkSync(accessFile())
@@ -138,6 +166,7 @@ function accessState() {
     granted: computerAccess.granted,
     grantedAt: computerAccess.grantedAt || null,
     denied: !computerAccess.granted && accessDeniedThisRun,
+    folders: computerAccess.folders.map((g) => ({ path: g.path, read: true, delete: Boolean(g.delete), grantedAt: g.grantedAt })),
   }
 }
 
@@ -164,6 +193,7 @@ function terminalFile() {
 function loadTerminal() {
   const home = os.homedir()
   projectRoot = null
+  projectUndoStack = []
   const state = { cwd: home, home, shell: defaultShell(), timeoutMs: TERMINAL_TIMEOUT_MS, history: [] }
   try {
     const saved = JSON.parse(fs.readFileSync(terminalFile(), 'utf8'))
@@ -242,8 +272,9 @@ function killProcessTree(child) {
 }
 
 function revokeAccess() {
-  computerAccess = { granted: false, grantedAt: null }
+  computerAccess = { granted: false, grantedAt: null, folders: [] }
   accessDeniedThisRun = false
+  projectUndoStack = []
   saveAccess()
   for (const child of activeChildren) killProcessTree(child)
   activeChildren.clear()
@@ -653,7 +684,114 @@ async function performComputerAction(req) {
   return { ok: false, output: 'This computer action is not supported on this system.' }
 }
 
+/* ───────────────────────── JetBrains plugin (bundled) ───────────────────────── */
+
+function jetbrainsResourceDir() {
+  const packaged = path.join(process.resourcesPath || '', 'jetbrains')
+  if (fs.existsSync(path.join(packaged, 'aicoded-companion-plugin', 'lib'))) return packaged
+  const dev = path.join(__dirname, 'resources', 'jetbrains')
+  if (fs.existsSync(path.join(dev, 'aicoded-companion-plugin', 'lib'))) return dev
+  return ''
+}
+
+function jetbrainsPublicIdes(ides) {
+  return (ides || []).map((ide) => ({
+    name: ide.name,
+    configDir: ide.configDir,
+    pluginsDir: ide.pluginsDir,
+    pluginDir: ide.pluginDir,
+    installed: Boolean(ide.installed),
+  }))
+}
+
+function jetbrainsInfo() {
+  const dir = jetbrainsResourceDir()
+  return {
+    ok: true,
+    version: JETBRAINS_PLUGIN_VERSION,
+    bundled: Boolean(dir && fs.existsSync(path.join(dir, JETBRAINS_ZIP_NAME))),
+    ides: jetbrainsPublicIdes(findJetBrainsIdes(os.homedir(), process.platform, process.env)),
+  }
+}
+
+function installBundledJetBrains() {
+  const dir = jetbrainsResourceDir()
+  const source = dir ? path.join(dir, 'aicoded-companion-plugin') : ''
+  if (!source || !fs.existsSync(path.join(source, 'lib'))) {
+    return { ok: false, output: 'The bundled JetBrains plugin was not found in this build. Reinstall AiCoded Desktop 1.2.0 or newer.', ides: jetbrainsInfo().ides }
+  }
+  const ides = findJetBrainsIdes(os.homedir(), process.platform, process.env)
+  if (ides.length === 0) {
+    return {
+      ok: false,
+      output: 'No JetBrains IDE settings were found yet. Open your JetBrains IDE once, then press Refresh. You can also press Save plugin ZIP and install it from disk in Settings → Plugins.',
+      ides: [],
+    }
+  }
+  const result = installJetBrainsPlugin(source, ides)
+  const installed = (result.installed || []).filter((item) => item.ok)
+  const failed = (result.installed || []).filter((item) => !item.ok)
+  if (!result.ok) {
+    const why = failed.length > 0 ? failed.map((item) => item.name).join(', ') : ''
+    return {
+      ok: false,
+      output: `${result.error || 'Could not install the plugin in a JetBrains IDE.'}${why ? ` Close ${why} and try again.` : ''}`,
+      ides: jetbrainsInfo().ides,
+    }
+  }
+  const failedNote = failed.length > 0 ? ` Could not install in ${failed.map((item) => item.name).join(', ')}: close the IDE and press Install again.` : ''
+  return {
+    ok: true,
+    output: `Installed the AiCoded plugin in ${installed.map((item) => item.name).join(', ')}. Restart the IDE, then open the AiCoded tool window on the right.${failedNote}`,
+    ides: jetbrainsInfo().ides,
+  }
+}
+
+function saveBundledJetBrainsZip() {
+  const dir = jetbrainsResourceDir()
+  const source = dir ? path.join(dir, JETBRAINS_ZIP_NAME) : ''
+  if (!source || !fs.existsSync(source)) {
+    return { ok: false, output: 'The bundled JetBrains plugin ZIP was not found in this build. Reinstall AiCoded Desktop 1.2.0 or newer.' }
+  }
+  try {
+    const downloads = app.getPath('downloads')
+    fs.mkdirSync(downloads, { recursive: true })
+    let dest = path.join(downloads, JETBRAINS_ZIP_NAME)
+    if (fs.existsSync(dest)) {
+      const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)
+      dest = path.join(downloads, `aicoded-companion-plugin-${JETBRAINS_PLUGIN_VERSION}-${stamp}.zip`)
+    }
+    fs.copyFileSync(source, dest)
+    try {
+      shell.showItemInFolder(dest)
+    } catch {
+      // The file is saved even if the folder window cannot open.
+    }
+    return { ok: true, path: dest, output: `Saved the plugin ZIP to ${dest}` }
+  } catch (err) {
+    return { ok: false, output: `Could not save the plugin ZIP: ${err && err.message ? err.message : 'unknown error'}` }
+  }
+}
+
 function setupDesktopBridge() {
+  ipcMain.handle('aicoded:jetbrains-info', async (event) => {
+    const no = trustedEvent(event)
+    if (no) return no
+    return jetbrainsInfo()
+  })
+
+  ipcMain.handle('aicoded:jetbrains-install', async (event) => {
+    const no = trustedEvent(event)
+    if (no) return no
+    return installBundledJetBrains()
+  })
+
+  ipcMain.handle('aicoded:jetbrains-save', async (event) => {
+    const no = trustedEvent(event)
+    if (no) return no
+    return saveBundledJetBrainsZip()
+  })
+
   ipcMain.handle('aicoded:access-state', async (event) => {
     const no = trustedEvent(event)
     if (no) return no
@@ -674,14 +812,15 @@ function setupDesktopBridge() {
       title: 'Allow AiCoded computer access?',
       message: 'Let AiCoded Agent use your browser tabs, terminal, project files and computer controls?',
       detail:
-        'While computer access is on, Agent mode can open and search tabs in the AiCoded Browser window, run terminal commands in your project folder, read or edit files in that folder, and control your computer: open apps and links, take text-only screenshot summaries, click, type, press keys and scroll. You will not be asked for each action. AiCoded asks once; access stays on until you remove it in the sidebar under Desktop access. Unsafe terminal commands stay blocked, local file tools stay inside the project folder you choose, and the agent is told never to type secrets.',
+        'While computer access is on, Agent mode can open and search tabs in the AiCoded Browser window, run terminal commands in your project folder, read or edit files in that folder, and control your computer: open apps and links, take text-only screenshot summaries, click, type, press keys and scroll. You will not be asked for each action. AiCoded asks once; access stays on until you remove it in the sidebar under Desktop access. Unsafe terminal commands stay blocked, project file tools stay inside the project folder you choose, and the agent is told never to type secrets. For files outside the project folder, such as Codex chats, the agent asks you separately for permission for that folder before it lists, reads or removes anything.',
       buttons: ['Allow access', 'Not now'],
       defaultId: 1,
       cancelId: 1,
       noLink: true,
     })
     if (choices.response === 0) {
-      computerAccess = { granted: true, grantedAt: Date.now() }
+      computerAccess.granted = true
+      computerAccess.grantedAt = Date.now()
       accessDeniedThisRun = false
       saveAccess()
       return accessState()
@@ -819,6 +958,7 @@ function setupDesktopBridge() {
     if (picked.canceled || !picked.filePaths || !picked.filePaths[0]) return { ok: false, canceled: true }
     if (!isDir(picked.filePaths[0])) return { ok: false, output: 'That path is not a folder.' }
     projectRoot = picked.filePaths[0]
+    projectUndoStack = []
     terminal.cwd = projectRoot
     saveTerminal()
     return terminalState()
@@ -831,6 +971,7 @@ function setupDesktopBridge() {
     const next = path.resolve(folder.trim())
     if (!isDir(next)) return { ok: false, output: `Folder not found: ${next}` }
     projectRoot = next
+    projectUndoStack = []
     terminal.cwd = next
     saveTerminal()
     return terminalState()
@@ -840,6 +981,7 @@ function setupDesktopBridge() {
     const no = trustedEvent(event)
     if (no) return no
     projectRoot = terminal.home
+    projectUndoStack = []
     terminal.cwd = terminal.home
     saveTerminal()
     return terminalState()
@@ -896,12 +1038,30 @@ function setupDesktopBridge() {
     if (no) return no
     if (!projectRoot) return noProjectFolder()
     const p = payload && typeof payload === 'object' ? payload : {}
-    const result = writeProjectFile(projectRoot, p.path, p.content)
+    if (typeof p.path !== 'string' || !p.path.trim()) return { ok: false, output: 'Add a file path for this edit.' }
+    if (typeof p.content !== 'string') return { ok: false, output: 'The file content must be text.' }
+    const win = event.sender ? BrowserWindow.fromWebContents(event.sender) : null
+    const choice = await dialog.showMessageBox(win || undefined, {
+      type: 'question',
+      title: 'Apply this file edit?',
+      message: `Write "${clipText(p.path.trim(), 120)}" in your project folder?`,
+      detail: `The agent wants to create or replace this file on your computer.\n\nPreview:\n${clipText(p.content, 300) || '(empty file)'}\n\nChoose Reject to leave the file unchanged. You can also undo an accepted edit in Desktop access.`,
+      buttons: ['Apply edit', 'Reject'],
+      defaultId: 1,
+      cancelId: 1,
+      noLink: true,
+    })
+    if (choice.response !== 0) {
+      return { ok: false, rejected: true, output: 'The person rejected this edit. The file was not changed. Do not try the same edit again unless they ask.' }
+    }
+    const result = applyProjectWriteWithUndo(projectRoot, projectUndoStack, p.path, p.content)
     if (!result.ok) return { ok: false, output: result.error }
     return {
       ok: true,
-      output: `${result.created ? 'Created' : 'Updated'} "${result.path}" (${result.chars} characters).`,
+      output: `${result.created ? 'Created' : 'Updated'} "${result.path}" (${result.chars} characters). You can undo this edit under Desktop access.`,
       path: result.path,
+      canUndo: true,
+      undoCount: result.undoCount,
     }
   })
 
@@ -910,13 +1070,61 @@ function setupDesktopBridge() {
     if (no) return no
     if (!projectRoot) return noProjectFolder()
     const p = payload && typeof payload === 'object' ? payload : {}
-    const result = replaceInProjectFile(projectRoot, p.path, p.old, p.new, { replaceAll: Boolean(p.replaceAll) })
+    if (typeof p.path !== 'string' || !p.path.trim()) return { ok: false, output: 'Add a file path for this edit.' }
+    if (typeof p.old !== 'string' || !p.old) return { ok: false, output: 'The text to find must not be empty.' }
+    if (typeof p.new !== 'string') return { ok: false, output: 'The replacement text must be text.' }
+    const win = event.sender ? BrowserWindow.fromWebContents(event.sender) : null
+    const choice = await dialog.showMessageBox(win || undefined, {
+      type: 'question',
+      title: 'Apply this file edit?',
+      message: `Edit "${clipText(p.path.trim(), 120)}" in your project folder?`,
+      detail: `The agent wants to replace text in this file on your computer.\n\nFind:\n${clipText(p.old, 220)}\n\nReplace with:\n${clipText(p.new, 220) || '(nothing)'}\n\nChoose Reject to leave the file unchanged. You can also undo an accepted edit in Desktop access.`,
+      buttons: ['Apply edit', 'Reject'],
+      defaultId: 1,
+      cancelId: 1,
+      noLink: true,
+    })
+    if (choice.response !== 0) {
+      return { ok: false, rejected: true, output: 'The person rejected this edit. The file was not changed. Do not try the same edit again unless they ask.' }
+    }
+    const result = applyProjectReplaceWithUndo(projectRoot, projectUndoStack, p.path, p.old, p.new, { replaceAll: Boolean(p.replaceAll) })
     if (!result.ok) return { ok: false, output: result.error }
     return {
       ok: true,
-      output: `Updated "${result.path}" (${result.replaced} ${result.replaced === 1 ? 'replacement' : 'replacements'}, ${result.chars} characters).`,
+      output: `Updated "${result.path}" (${result.replaced} ${result.replaced === 1 ? 'replacement' : 'replacements'}, ${result.chars} characters). You can undo this edit under Desktop access.`,
       path: result.path,
+      canUndo: true,
+      undoCount: result.undoCount,
     }
+  })
+
+  function undoState() {
+    const last = projectUndoStack.length > 0 ? projectUndoStack[projectUndoStack.length - 1] : null
+    return {
+      ok: true,
+      canUndo: Boolean(last),
+      count: projectUndoStack.length,
+      ...(last ? { path: last.path, kind: last.kind } : {}),
+      output: last
+        ? `Last accepted edit: ${last.kind === 'write' ? 'write' : 'text replace'} in "${last.path}".`
+        : 'No accepted file edits to undo.',
+    }
+  }
+
+  ipcMain.handle('aicoded:local-undo-state', async (event) => {
+    const no = requireAccess(event)
+    if (no) return no
+    if (!projectRoot) return noProjectFolder()
+    return undoState()
+  })
+
+  ipcMain.handle('aicoded:local-undo', async (event) => {
+    const no = requireAccess(event)
+    if (no) return no
+    if (!projectRoot) return noProjectFolder()
+    const result = undoLastProjectEdit(projectRoot, projectUndoStack)
+    if (!result.ok) return { ok: false, output: result.error }
+    return { ...result, ...undoState(), ok: true, output: result.output }
   })
 
   ipcMain.handle('aicoded:browser', async (event, raw) => {
@@ -927,6 +1135,174 @@ function setupDesktopBridge() {
     if (!cleaned) return { ok: false, output: 'That browser action is not valid.' }
     return browser.handleAction(cleaned)
   })
+
+  // -- Computer files outside the project folder: the agent must ask first. --
+  ipcMain.handle('aicoded:files-access-request', async (event, payload) => {
+    const no = trustedEvent(event)
+    if (no) return no
+    const p = payload && typeof payload === 'object' ? payload : {}
+    const abs = expandComputerPath(p.path, os.homedir())
+    if (!abs) return { ok: false, output: 'Give a valid folder path to ask for.' }
+    let real = ''
+    try {
+      real = fs.realpathSync(abs)
+      if (!fs.statSync(real).isDirectory()) {
+        return { ok: false, output: `That path is a file, not a folder: ${real}` }
+      }
+    } catch {
+      return { ok: false, output: `Folder not found: ${abs}` }
+    }
+    if (real === path.parse(real).root) {
+      return { ok: false, output: 'The whole disk cannot be approved. Pick a folder instead.' }
+    }
+    const needDelete = p.delete === true
+    const existing = computerAccess.folders.find((g) => pathKeyOf(g.path) === pathKeyOf(real))
+    if (existing && (!needDelete || existing.delete === true)) {
+      return {
+        ok: true,
+        granted: true,
+        path: real,
+        read: true,
+        delete: Boolean(existing.delete),
+        output: `You already allowed access to ${real} (${existing.delete ? 'view and delete' : 'view only'}).`,
+      }
+    }
+    const reason = typeof p.reason === 'string' ? p.reason.replace(/\s+/g, ' ').trim().slice(0, 240) : ''
+    const win = event.sender ? BrowserWindow.fromWebContents(event.sender) : null
+    const choices = await dialog.showMessageBox(win || undefined, {
+      type: 'question',
+      title: needDelete ? 'Allow AiCoded to view and delete files?' : 'Allow AiCoded to view files?',
+      message: needDelete
+        ? `Let AiCoded view and delete files in "${real}"?`
+        : `Let AiCoded view files in "${real}"?`,
+      detail: [
+        reason ? `Reason from the chat: ${reason}` : '',
+        needDelete
+          ? 'AiCoded can list, search and read files in this folder. It can move files you ask it to remove to the Trash. It cannot use this access outside this folder. It will not open or delete password, key, login or app settings files.'
+          : 'AiCoded can list, search and read files in this folder. It cannot change or delete files. It cannot use this access outside this folder. It will not open password, key or login files.',
+        'Access stays on until you remove it under Desktop access in the sidebar.',
+      ]
+        .filter(Boolean)
+        .join('\n\n'),
+      buttons: needDelete ? ['Allow view and delete', 'Not now'] : ['Allow viewing', 'Not now'],
+      defaultId: 1,
+      cancelId: 1,
+      noLink: true,
+    })
+    if (choices.response === 0) {
+      const grant = {
+        path: real,
+        read: true,
+        delete: needDelete || existing?.delete === true,
+        grantedAt: Date.now(),
+      }
+      if (existing) Object.assign(existing, grant)
+      else computerAccess.folders.push(grant)
+      saveAccess()
+      return {
+        ok: true,
+        granted: true,
+        path: real,
+        read: true,
+        delete: Boolean(grant.delete),
+        output: `Allowed: AiCoded can now ${grant.delete ? 'view and delete' : 'view'} files in ${real}.`,
+      }
+    }
+    return {
+      ok: true,
+      granted: false,
+      denied: true,
+      path: real,
+      output: `You chose Not now. AiCoded does not have permission to view ${real}.`,
+    }
+  })
+
+  ipcMain.handle('aicoded:files-find', async (event, payload) => {
+    const no = trustedEvent(event)
+    if (no) return no
+    const p = payload && typeof payload === 'object' ? payload : {}
+    const rawPath = typeof p.path === 'string' ? p.path : ''
+    if (!rawPath.trim()) {
+      return {
+        ok: false,
+        output: `${fileGrantSummary(computerAccess.folders)}\nGive a folder path to search. If it is not approved yet, ask the user with requestFileAccess first.`,
+      }
+    }
+    const res = findComputerFiles(computerAccess.folders, rawPath, {
+      pattern: typeof p.pattern === 'string' ? p.pattern : '',
+      maxFiles: p.max,
+    })
+    if (!res.ok) {
+      return { ok: false, needAccess: Boolean(res.needAccess), path: res.path, output: res.error }
+    }
+    return {
+      ok: true,
+      output: formatComputerFiles(res),
+      files: res.files.map((f) => f.path),
+      truncated: res.truncated,
+      root: res.root,
+    }
+  })
+
+  ipcMain.handle('aicoded:files-read', async (event, payload) => {
+    const no = trustedEvent(event)
+    if (no) return no
+    const p = payload && typeof payload === 'object' ? payload : {}
+    const rawPath = typeof p.path === 'string' ? p.path : ''
+    const res = readGrantedComputerFile(computerAccess.folders, rawPath)
+    if (!res.ok) {
+      return { ok: false, needAccess: Boolean(res.needAccess), path: res.path, output: res.error }
+    }
+    const count = res.truncated ? `showing first ${res.chars} of ${res.totalChars} characters` : `${res.totalChars} characters`
+    return { ok: true, path: res.path, output: `File "${res.path}" (${count}):\n${res.content}` }
+  })
+
+  ipcMain.handle('aicoded:files-delete', async (event, payload) => {
+    const no = trustedEvent(event)
+    if (no) return no
+    const p = payload && typeof payload === 'object' ? payload : {}
+    const paths = Array.isArray(p.paths)
+      ? p.paths.filter((x) => typeof x === 'string' && x.trim()).slice(0, 100)
+      : []
+    if (paths.length === 0) return { ok: false, output: 'No file paths were given.', deleted: [], failed: [] }
+    const deleted = []
+    const failed = []
+    for (const rawPath of paths) {
+      const allowed = resolveGrantedDelete(computerAccess.folders, rawPath)
+      if (!allowed.ok) {
+        failed.push({ path: rawPath, error: allowed.error })
+        continue
+      }
+      try {
+        try {
+          await shell.trashItem(allowed.path)
+        } catch {
+          fs.unlinkSync(allowed.path)
+        }
+        deleted.push(allowed.path)
+      } catch (err) {
+        failed.push({ path: allowed.path, error: err && err.message ? err.message : 'Could not delete this file.' })
+      }
+    }
+    const lines = []
+    if (deleted.length > 0) lines.push(`Moved ${deleted.length} ${deleted.length === 1 ? 'file' : 'files'} to the Trash.`)
+    if (failed.length > 0) {
+      lines.push(`${failed.length} ${failed.length === 1 ? 'file was' : 'files were'} not removed:`)
+      for (const item of failed.slice(0, 8)) lines.push(`- ${item.path}: ${clipText(item.error, 180)}`)
+      if (failed.length > 8) lines.push(`- … and ${failed.length - 8} more`)
+    }
+    return {
+      ok: deleted.length > 0 && failed.length === 0,
+      output: lines.join('\n') || 'No files were removed.',
+      deleted,
+      failed,
+    }
+  })
+}
+
+function pathKeyOf(value) {
+  const text = String(value || '')
+  return process.platform === 'win32' ? text.toLowerCase() : text
 }
 
 // ---------------------------------------------------------------------------

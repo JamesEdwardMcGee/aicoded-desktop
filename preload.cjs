@@ -42,6 +42,11 @@ function runCommand(command, onOutput) {
 contextBridge.exposeInMainWorld('aicodedDesktop', {
   platform: process.platform,
   version,
+  jetbrains: {
+    info: () => invoke('aicoded:jetbrains-info'),
+    install: () => invoke('aicoded:jetbrains-install'),
+    save: () => invoke('aicoded:jetbrains-save'),
+  },
   getAccessState: () => invoke('aicoded:access-state'),
   requestAccess: (opts) => invoke('aicoded:access-request', { force: Boolean(opts && opts.force) }),
   revokeAccess: () => invoke('aicoded:access-revoke'),
@@ -70,6 +75,29 @@ contextBridge.exposeInMainWorld('aicodedDesktop', {
         old: typeof oldText === 'string' ? oldText : '',
         new: typeof newText === 'string' ? newText : '',
         replaceAll: Boolean(replaceAll),
+      }),
+    undoState: () => invoke('aicoded:local-undo-state'),
+    undo: () => invoke('aicoded:local-undo'),
+  },
+  // Computer files outside the project folder. Each folder needs its own
+  // Allow dialog in the main process; the page cannot grant access itself.
+  files: {
+    requestAccess: (payload) =>
+      invoke('aicoded:files-access-request', {
+        path: typeof payload?.path === 'string' ? payload.path : '',
+        reason: typeof payload?.reason === 'string' ? payload.reason : '',
+        delete: Boolean(payload?.delete),
+      }),
+    find: (payload) =>
+      invoke('aicoded:files-find', {
+        path: typeof payload?.path === 'string' ? payload.path : '',
+        pattern: typeof payload?.pattern === 'string' ? payload.pattern : '',
+        max: Number(payload?.max) || undefined,
+      }),
+    read: (filePath) => invoke('aicoded:files-read', { path: typeof filePath === 'string' ? filePath : '' }),
+    remove: (paths) =>
+      invoke('aicoded:files-delete', {
+        paths: Array.isArray(paths) ? paths.filter((x) => typeof x === 'string') : [],
       }),
   },
   computer: {
