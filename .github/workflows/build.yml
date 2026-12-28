@@ -24,6 +24,8 @@ jobs:
           - os: windows-latest
             platform: win
             arch: "--x64"
+          # macos-latest points to the macOS 26 arm64 pool, which often waits long
+          # in the queue. The macOS 15 image gets a runner sooner.
           - os: macos-15
             platform: mac
             arch: "--arm64 --x64"
@@ -88,13 +90,6 @@ jobs:
           overwrite_files: true
           body: |
             AiCoded desktop app for Windows, macOS and Linux.
-
-            **New in 1.1.0**
-            - **Desktop access:** allow computer access once in a native dialog; it stays on until you press Remove access in the sidebar.
-            - **Browser tabs:** Agent mode can search, open, read, switch, close and click tabs in the built-in AiCoded Browser window.
-            - **Local project files:** Agent mode can list, read and edit files in your chosen project folder, so changes show in VS Code or Cursor. `.git`, `node_modules` and `.env` files stay off limits.
-            - **Terminal:** commands run in the project folder with live output in the chat. Unsafe commands stay blocked.
-            - **No step limit:** Agent mode keeps working in rounds until the task is done or you press Stop. Terminal output, steps and edits update live.
 
             - **Windows**: run `AiCoded-Setup-<version>.exe`, or unzip the win zip and run `AiCoded.exe`.
             - **macOS**: open the `.dmg` or `.zip` (Apple Silicon: arm64, Intel: x64). The app is unsigned: right-click the app, then choose Open.
