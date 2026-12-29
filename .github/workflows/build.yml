@@ -24,9 +24,7 @@ jobs:
           - os: windows-latest
             platform: win
             arch: "--x64"
-          # macos-latest points to the macOS 26 arm64 pool, which often waits long
-          # in the queue. The macOS 15 image gets a runner sooner.
-          - os: macos-15
+          - os: macos-14
             platform: mac
             arch: "--arm64 --x64"
           - os: ubuntu-latest
