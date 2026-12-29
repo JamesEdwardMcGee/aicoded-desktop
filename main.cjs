@@ -836,6 +836,19 @@ function setupDesktopBridge() {
     return accessState()
   })
 
+  ipcMain.handle('aicoded:open-external', async (_event, raw) => {
+    try {
+      const url = new URL(String(raw || ''))
+      if (url.protocol !== 'https:' || !/(^|\.)aicoded\.co\.uk$/i.test(url.hostname)) {
+        return { ok: false, error: 'Only AiCoded web links can be opened.' }
+      }
+      await shell.openExternal(url.toString())
+      return { ok: true }
+    } catch {
+      return { ok: false, error: 'That link could not be opened.' }
+    }
+  })
+
   ipcMain.handle('aicoded:computer', async (event, raw) => {
     const no = requireAccess(event)
     if (no) return no

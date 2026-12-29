@@ -42,6 +42,8 @@ function runCommand(command, onOutput) {
 contextBridge.exposeInMainWorld('aicodedDesktop', {
   platform: process.platform,
   version,
+  // Open an AiCoded web page (billing / pricing) in the user's default browser.
+  openExternal: (url) => invoke('aicoded:open-external', typeof url === 'string' ? url : ''),
   jetbrains: {
     info: () => invoke('aicoded:jetbrains-info'),
     install: () => invoke('aicoded:jetbrains-install'),
